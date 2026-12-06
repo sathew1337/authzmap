@@ -1,5 +1,5 @@
 name: authzmap
-description: List the HTTP routes of a Python web app with the authorization that guards each one, and fail when a change adds an unprotected route
+description: List the HTTP routes of a Python web app with their authorization, and fail when a change adds an unprotected route
 author: sathew
 branding:
   icon: shield

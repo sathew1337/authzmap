@@ -88,7 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: sathew1337/authzmap@v0.2.0
+      - uses: sathew1337/authzmap@v0.2.1
         with:
           path: src
           baseline: authz-baseline.json
@@ -117,7 +117,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v7
-  - uses: sathew1337/authzmap@v0.2.0
+  - uses: sathew1337/authzmap@v0.2.1
     with:
       path: src
       sarif-file: authzmap.sarif
