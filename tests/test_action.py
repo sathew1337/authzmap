@@ -158,6 +158,17 @@ class ActionTests(unittest.TestCase):
         self.assertTrue((repo / "out.sarif").exists())
 
 
+class ActionMetadataTests(unittest.TestCase):
+    def test_metadata_meets_the_marketplace_rules(self):
+        text = (ROOT.parent / "action.yml").read_text(encoding="utf-8")
+        fields = dict(line.split(": ", 1) for line in text.splitlines()
+                      if line.startswith(("name: ", "description: ", "author: ")))
+        self.assertEqual(fields["name"], "authzmap")
+        self.assertLess(len(fields["description"]), 125)
+        self.assertIn("  icon: ", text)
+        self.assertIn("  color: ", text)
+
+
 class ReportHardeningTests(unittest.TestCase):
     def test_single_file_scan_reports_the_file_name(self):
         with tempfile.TemporaryDirectory() as tmp:
