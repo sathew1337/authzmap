@@ -4,13 +4,14 @@ import argparse
 import json
 import re
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from . import __version__, scan_project
 from .guards import GuardConfig
 from .model import RANK, STATUS_ORDER, Route
-from .report import FORMATS
+from .report import FORMATS, clean, sarif
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -65,9 +66,44 @@ def against_baseline(routes: List[Route], baseline: Dict[str, str]) -> List[Rout
     return out
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def uri_prefix(root: Path) -> str:
+    """Path of the scanned directory relative to the working directory, with a trailing slash.
+
+    File paths in a report are relative to the scanned directory. Code scanning and CI
+    annotations need them relative to the repository root, which is where CI runs.
+    """
+    base = root.resolve()
+    if base.is_file():
+        base = base.parent
+    try:
+        rel = base.relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return ""
+    return "" if rel == "." else rel + "/"
+
+
+@dataclass
+class Run:
+    #: every route found
+    all_routes: List[Route] = field(default_factory=list)
+    #: the routes the report shows, after --baseline and --only
+    routes: List[Route] = field(default_factory=list)
+    #: reported routes whose status is named in --fail-on
+    failing: List[Route] = field(default_factory=list)
+    #: files the running interpreter could not parse
+    skipped: List[str] = field(default_factory=list)
+
+
+def skipped_warning(skipped: List[str]) -> str:
+    version = ".".join(map(str, sys.version_info[:2]))
+    shown = ", ".join(clean(name) for name in skipped[:5]) + (" ..." if len(skipped) > 5 else "")
+    return (f"{len(skipped)} file(s) could not be parsed by Python {version} and were "
+            f"skipped: {shown}. Routes and guards defined there are missing from this "
+            f"report; run authzmap with a Python at least as new as the code.")
+
+
+def collect(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Run:
+    """Scan and apply --baseline, --only and --fail-on. Shared by the CLI and the Action."""
     root = Path(args.path)
     if not root.exists():
         parser.error(f"path not found: {root}")
@@ -85,13 +121,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     result = scan_project(root, cfg, args.exclude, args.include_tests)
     routes = result.routes
-    if result.skipped:
-        version = ".".join(map(str, sys.version_info[:2]))
-        shown = ", ".join(result.skipped[:5]) + (" ..." if len(result.skipped) > 5 else "")
-        print(f"authzmap: warning: {len(result.skipped)} file(s) could not be parsed by "
-              f"Python {version} and were skipped: {shown}. Routes and guards defined there "
-              f"are missing from this report; run authzmap with a Python at least as new as "
-              f"the code.", file=sys.stderr)
     if args.baseline:
         try:
             data = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
@@ -101,19 +130,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         routes = against_baseline(routes, baseline)
     if only:
         routes = [r for r in routes if r.status in only]
+    failing = [r for r in routes if r.status in fail_on]
+    return Run(result.routes, routes, failing, result.skipped)
 
-    text = FORMATS[args.format](routes)
-    if args.format == "json" and result.skipped:
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    run = collect(args, parser)
+    if run.skipped:
+        print(f"authzmap: warning: {skipped_warning(run.skipped)}", file=sys.stderr)
+
+    if args.format == "sarif":
+        text = sarif(run.routes, uri_prefix(Path(args.path)))
+    else:
+        text = FORMATS[args.format](run.routes)
+    if args.format == "json" and run.skipped:
         data = json.loads(text)
-        data["skipped_files"] = result.skipped
+        data["skipped_files"] = run.skipped
         text = json.dumps(data, indent=2) + "\n"
     if args.output:
         Path(args.output).write_text(text, encoding="utf-8")
     else:
         sys.stdout.write(text)
-    if fail_on and any(r.status in fail_on for r in routes):
-        return 1
-    return 0
+    return 1 if run.failing else 0
 
 
 if __name__ == "__main__":  # pragma: no cover

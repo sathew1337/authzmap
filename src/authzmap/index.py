@@ -125,6 +125,9 @@ class Project:
     def __init__(self, root: Path, excludes: Set[str] = frozenset(),
                  include_tests: bool = False) -> None:
         self.root = root.resolve()
+        self.single: Optional[Path] = None
+        if self.root.is_file():
+            self.single, self.root = self.root, self.root.parent
         self.modules: List[Module] = []
         self.by_dotted: Dict[str, Module] = {}
         self.by_rel: Dict[str, Module] = {}
@@ -136,9 +139,8 @@ class Project:
             self._load(path)
 
     def _files(self, skip_dirs: Set[str], include_tests: bool) -> Iterator[Path]:
-        if self.root.is_file():
-            yield self.root
-            self.root = self.root.parent
+        if self.single is not None:
+            yield self.single
             return
         for dirpath, dirnames, filenames in os.walk(self.root):
             dirnames[:] = sorted(d for d in dirnames if d not in skip_dirs)
