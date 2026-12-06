@@ -1,0 +1,112 @@
+# authzmap
+
+List every HTTP route in a Python web app together with the authorization that guards it.
+
+`authzmap` reads source code with the `ast` module. It never imports or runs the code it scans, has no dependencies outside the standard library, and works on Flask, FastAPI, Django (including Django REST framework and the `auth=` settings of Django Ninja) and Pyramid projects.
+
+I wrote it because the first hours of every access-control review went into the same manual job: find all routes, then find out for each one what stops an anonymous or low-privileged caller. The tool does the listing so the reading can start at the routes that matter.
+
+```console
+$ authzmap tests/fixtures/flask_app
+STATUS   METHOD    PATH                  HANDLER               EVIDENCE                               WHERE
+-------  --------  --------------------  --------------------  -------------------------------------  ---------------
+open     GET       /                     index                                                        app.py:12
+open     GET       /api/v1/health        health                                                       app.py:53
+open     OPTIONS   /rest/user/<login>    UserResource.options                                         resources.py:10
+open     POST      /rest/user/<login>    UserResource.post                                            resources.py:19
+inline   GET       /admin/users          admin_users           before_request:admin_only [.is_admin]  app.py:36
+inline   GET       /notes/<int:note_id>  note                  .is_authenticated; abort(401/403)      app.py:23
+guarded  POST      /api/v1/items         create_item           requires_capability('items:write')     app.py:42
+guarded  DELETE    /api/v1/items/<id>    delete_item           owner_gate [abort(401/403)]            app.py:48
+guarded  GET,POST  /profile              profile               login_required                         app.py:18
+guarded  GET       /rest/user/<login>    UserResource.get      requires_authorization                 resources.py:16
+
+10 routes: 4 open, 0 unresolved, 2 inline, 0 public, 4 guarded
+```
+
+## Install
+
+```console
+pip install git+https://github.com/sathew1337/authzmap
+```
+
+Python 3.9 or newer. Run it with a Python at least as new as the code you scan: a file the interpreter cannot parse is skipped, and the tool prints a warning naming it.
+
+## What the statuses mean
+
+| Status | Meaning |
+|---|---|
+| `open` | No guard was recognized on the route, on its router or blueprint, or in the handler body. |
+| `unresolved` | The route exists, but its handler lives outside the scanned tree (a third-party view, an included URLconf from a dependency). |
+| `inline` | No declarative guard, but code that runs for the route contains a deny check: the handler body, or a `before_request` hook. Read it to see whom it denies. |
+| `public` | Explicitly marked as public (`AllowAny`, `NO_PERMISSION_REQUIRED`, `auth=None`, empty `permission_classes`). |
+| `guarded` | A guard was recognized. The EVIDENCE column says which one. |
+
+`open` does not mean vulnerable. A login endpoint is supposed to be open. The report is a reading list sorted so that the least protected routes come first. `guarded` does not mean correct either: the tool sees that a check exists, not whether it checks the right thing.
+
+## What counts as a guard
+
+- **Names.** Decorators, dependencies, mixins and permission classes whose names look like authorization: `login_required`, `jwt_required`, `requires_capabilities`, `get_current_user`, `IsAuthenticated`, `LoginRequiredMixin` and so on. Tune this with `--guard NAME`, `--not-guard NAME`, `--public NAME` or replace the pattern with `--guard-regex`.
+- **Definitions.** A decorator or dependency with a neutral name is followed to its definition. If its body raises 401/403 or calls a permission check, it counts. In the example above `owner_gate` is recognized this way.
+- **FastAPI dependencies.** `Depends` and `Security` in parameters, in `Annotated[...]` aliases, in `dependencies=[...]` on the route, on `APIRouter(...)` and on `include_router(...)`. Dependencies of dependencies are followed, so `Depends(get_item)` counts when `get_item` itself depends on `get_current_user`.
+- **Django.** Decorators on views, wrappers in the URLconf (`login_required(view)`), mixins and `permission_required` on class-based views, `method_decorator`, DRF `permission_classes` on views and viewsets, `DEFAULT_PERMISSION_CLASSES` in settings, `LoginRequiredMiddleware`.
+- **Pyramid.** `permission=` in `view_config`, `view_defaults` and `add_view`, plus `set_default_permission`.
+- **Prefixes.** Blueprint `url_prefix`, `register_blueprint(..., url_prefix=)`, `APIRouter(prefix=)`, nested `include_router`, Django `include()` and DRF routers are joined into the full path. A prefix that is not a string literal is shown as a placeholder such as `/{settings.API_V1_STR}/users`.
+
+`before_request` hooks are reported as `inline`, never as `guarded`. A hook that rejects some requests (a disabled account, a bad token) often lets anonymous requests through, and the two cases look the same to a static reader.
+
+## Use in CI
+
+The useful question in a pull request is "did this change add a route nobody protected?". Save a report once and compare against it:
+
+```console
+authzmap src -f json -o authz-baseline.json          # commit this file
+authzmap src --baseline authz-baseline.json --fail-on open
+```
+
+With `--baseline` the report contains only routes that are new or less protected than before, and `--fail-on open` turns that into a failing check. Intentionally open routes stay in the baseline, so they are reviewed once and not on every run.
+
+For GitHub code scanning:
+
+```console
+authzmap src -f sarif -o authzmap.sarif
+```
+
+Other formats: `-f md` for a table to paste into a review, `-f json` for scripts. `--only open,inline` filters by status.
+
+As a library:
+
+```python
+from authzmap import scan
+
+for route in scan("path/to/project"):
+    print(route.status, route.methods, route.path, route.guards)
+```
+
+## Limits
+
+This is name matching and syntax reading. It is wrong in predictable ways:
+
+- Routes registered dynamically (in a loop, from configuration, through a custom registry class) are not seen. A project that wraps its framework in its own routing layer will show few or no routes.
+- Guards applied by middleware, by a reverse proxy, or by a base class from a third-party package are not seen.
+- A guard with a name the pattern does not know and a body the tool cannot follow is missed, and the route shows as `open`. A helper whose name merely sounds like authorization is a false `guarded`. Use `--guard` and `--not-guard` to correct both.
+- Object-level checks (may this user read this particular record) are out of scope. The tool answers "is there a gate on this route", which is where a review starts, not where it ends.
+
+## Checked against real code
+
+- [mwdb-core](https://github.com/CERT-Polska/mwdb-core) at `bb8169e`: all 115 routes found (113 resource methods and 2 static routes, counted separately with grep). 100 are `guarded`. The 15 `inline` ones are the endpoints that work without a session by design: login, registration, password recovery, token-based downloads, ping, server info and the OpenID Connect endpoints.
+- [full-stack-fastapi-template](https://github.com/fastapi/full-stack-fastapi-template) at `a79cf1c`: 23 routes, 17 `guarded` through dependencies (most of them `Annotated` aliases), 5 `open` (login, signup, password recovery, health check and the local-only private router), 1 `inline`. This project uses Python 3.14 syntax, so it needs Python 3.14 to scan.
+
+## Development
+
+```console
+python -m unittest discover -s tests
+```
+
+The tests run the scanner over small fixture apps in `tests/fixtures`, one per framework. A new framework feature should come with a route in a fixture and an assertion for its status.
+
+Issues and pull requests are welcome, especially fixture apps that show a pattern the scanner gets wrong.
+
+## License
+
+MIT
