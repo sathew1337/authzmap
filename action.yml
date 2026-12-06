@@ -1,0 +1,69 @@
+name: authzmap
+description: List the HTTP routes of a Python web app with the authorization that guards each one, and fail when a change adds an unprotected route
+author: sathew
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  path:
+    description: Source tree (or a single .py file) to scan, relative to the repository root.
+    default: "."
+  baseline:
+    description: >-
+      JSON report from an earlier run (authzmap PATH -f json -o FILE), committed to the
+      repository. When set, only routes that are new or less protected than in the
+      baseline are reported.
+    default: ""
+  fail-on:
+    description: >-
+      Comma-separated statuses that fail the step when a reported route has one of them,
+      for example "open" or "open,unresolved". Empty means the step only reports.
+    default: ""
+  sarif-file:
+    description: >-
+      Write a SARIF report with every open and unresolved route to this file, for
+      github/codeql-action/upload-sarif. Empty means no SARIF file.
+    default: ""
+  args:
+    description: >-
+      Extra command line options, for example "--guard my_check --exclude migrations".
+      See the README for the list.
+    default: ""
+  summary:
+    description: Set to "false" to leave the job summary alone.
+    default: "true"
+  python:
+    description: >-
+      Python interpreter to run with. It must be at least as new as the code being
+      scanned; run actions/setup-python first if the runner's python3 is older.
+    default: python3
+
+outputs:
+  routes:
+    description: Number of routes found.
+    value: ${{ steps.scan.outputs.routes }}
+  reported:
+    description: Number of routes in the report (after the baseline comparison).
+    value: ${{ steps.scan.outputs.reported }}
+  open:
+    description: Number of reported routes with the status "open".
+    value: ${{ steps.scan.outputs.open }}
+  failed:
+    description: '"true" when a reported route has a status named in fail-on.'
+    value: ${{ steps.scan.outputs.failed }}
+
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      env:
+        AUTHZMAP_PATH: ${{ inputs.path }}
+        AUTHZMAP_BASELINE: ${{ inputs.baseline }}
+        AUTHZMAP_FAIL_ON: ${{ inputs.fail-on }}
+        AUTHZMAP_SARIF: ${{ inputs.sarif-file }}
+        AUTHZMAP_ARGS: ${{ inputs.args }}
+        AUTHZMAP_SUMMARY: ${{ inputs.summary }}
+        AUTHZMAP_PYTHON: ${{ inputs.python }}
+      run: '"$AUTHZMAP_PYTHON" -I "$GITHUB_ACTION_PATH/action/entry.py"'

@@ -72,6 +72,62 @@ For GitHub code scanning:
 authzmap src -f sarif -o authzmap.sarif
 ```
 
+File paths in the SARIF report are relative to the directory the command is run from, so run it from the repository root.
+
+## GitHub Action
+
+The repository is also an action. It needs no setup step and installs nothing: the scanner is standard-library Python and runs on the interpreter the runner already has.
+
+```yaml
+name: authz
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  routes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: sathew1337/authzmap@v0.2.0
+        with:
+          path: src
+          baseline: authz-baseline.json
+          fail-on: open
+```
+
+With a baseline the step fails only when the pull request adds a route with no recognized guard, or weakens an existing one. Each such route gets an annotation on the line where it is defined, and the job summary shows the table. Without `fail-on` the step only reports.
+
+| Input | Default | Meaning |
+|---|---|---|
+| `path` | `.` | Source tree or single file to scan. |
+| `baseline` | | JSON report committed to the repository. Only routes that are new or less protected are reported. |
+| `fail-on` | | Statuses that fail the step, for example `open` or `open,unresolved`. |
+| `sarif-file` | | Write a SARIF report to this file. It always contains every open and unresolved route, because code scanning does its own comparison between runs. |
+| `args` | | Extra options from the command line, for example `--guard my_check --exclude migrations`. |
+| `summary` | `true` | Set to `false` to skip the job summary. |
+| `python` | `python3` | Interpreter to use. Run `actions/setup-python` first if the code needs newer syntax than the runner's Python. |
+
+Outputs: `routes` (all routes found), `reported` (routes in the report), `open` (reported routes with that status) and `failed` (`true` or `false`).
+
+To send the findings to code scanning, add the upload step and the permission it needs:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v7
+  - uses: sathew1337/authzmap@v0.2.0
+    with:
+      path: src
+      sarif-file: authzmap.sarif
+  - uses: github/codeql-action/upload-sarif@v4
+    with:
+      sarif_file: authzmap.sarif
+```
+
+The action is safe to run on pull requests from forks. It starts Python in isolated mode, so a module planted in the pull request cannot be imported in place of the standard library, and route paths and names taken from the scanned code are escaped before they reach the log or the summary.
+
 Other formats: `-f md` for a table to paste into a review, `-f json` for scripts. `--only open,inline` filters by status.
 
 As a library:
