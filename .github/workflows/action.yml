@@ -1,0 +1,67 @@
+name: action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Report only
+        id: report
+        uses: ./
+        with:
+          path: tests/fixtures/fastapi_app
+
+      - name: Outputs of the report-only run
+        env:
+          ROUTES: ${{ steps.report.outputs.routes }}
+          OPEN: ${{ steps.report.outputs.open }}
+          FAILED: ${{ steps.report.outputs.failed }}
+        run: |
+          echo "routes=$ROUTES open=$OPEN failed=$FAILED"
+          test "$ROUTES" = "10"
+          test "$OPEN" = "4"
+          test "$FAILED" = "false"
+
+      - name: Save a baseline
+        run: PYTHONPATH=src python3 -m authzmap tests/fixtures/fastapi_app -f json -o "$RUNNER_TEMP/baseline.json"
+
+      - name: Nothing new against the baseline
+        id: unchanged
+        uses: ./
+        with:
+          path: tests/fixtures/fastapi_app
+          baseline: ${{ runner.temp }}/baseline.json
+          fail-on: open
+
+      - name: Outputs of the baseline run
+        env:
+          REPORTED: ${{ steps.unchanged.outputs.reported }}
+        run: test "$REPORTED" = "0"
+
+      - name: Open routes without a baseline fail the step
+        id: failing
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures/fastapi_app
+          fail-on: open
+          sarif-file: authzmap.sarif
+          summary: "false"
+
+      - name: The failure was reported and the SARIF file exists
+        env:
+          OUTCOME: ${{ steps.failing.outcome }}
+          FAILED: ${{ steps.failing.outputs.failed }}
+        run: |
+          test "$OUTCOME" = "failure"
+          test "$FAILED" = "true"
+          grep -q '"uri": "tests/fixtures/fastapi_app/' authzmap.sarif
