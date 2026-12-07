@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from . import __version__, scan_project
+from .config import ConfigError, Settings, find, read
 from .guards import GuardConfig
 from .model import RANK, STATUS_ORDER, Route
 from .report import FORMATS, clean, sarif
@@ -37,6 +38,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--exclude", action="append", default=[], metavar="DIR",
                    help="directory name to skip (repeatable)")
     p.add_argument("--include-tests", action="store_true", help="also scan test files")
+    p.add_argument("--config", metavar="FILE",
+                   help="read settings from the [tool.authzmap] table of this TOML file "
+                        "(default: the nearest pyproject.toml at or above PATH)")
+    p.add_argument("--no-config", action="store_true",
+                   help="do not read settings from any pyproject.toml")
     p.add_argument("--baseline", metavar="FILE",
                    help="JSON report from an earlier run; report only routes that are new "
                         "or less protected than in the baseline")
@@ -92,6 +98,8 @@ class Run:
     failing: List[Route] = field(default_factory=list)
     #: files the running interpreter could not parse
     skipped: List[str] = field(default_factory=list)
+    #: the file [tool.authzmap] settings were read from, "" when there were none
+    config: str = ""
 
 
 def skipped_warning(skipped: List[str]) -> str:
@@ -102,24 +110,53 @@ def skipped_warning(skipped: List[str]) -> str:
             f"report; run authzmap with a Python at least as new as the code.")
 
 
+def _display(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def config_note(run: "Run") -> str:
+    return f"settings from the [tool.authzmap] table of {clean(run.config)}"
+
+
 def collect(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Run:
     """Scan and apply --baseline, --only and --fail-on. Shared by the CLI and the Action."""
     root = Path(args.path)
     if not root.exists():
         parser.error(f"path not found: {root}")
-    cfg = GuardConfig()
-    if args.guard_regex:
+    if args.config and args.no_config:
+        parser.error("--config and --no-config cannot be used together")
+    settings: Optional[Settings] = None
+    if not args.no_config:
         try:
-            cfg.guard_re = re.compile(args.guard_regex)
+            settings = read(Path(args.config), required=True) if args.config else find(root)
+        except ConfigError as exc:
+            parser.error(str(exc))
+    if settings is None:
+        settings = Settings(Path())
+        source = ""
+    else:
+        source = _display(settings.source)
+
+    cfg = GuardConfig()
+    guard_regex, where = args.guard_regex, "--guard-regex"
+    if not guard_regex and settings.guard_regex:
+        guard_regex, where = settings.guard_regex, f"guard-regex in {source}"
+    if guard_regex:
+        try:
+            cfg.guard_re = re.compile(guard_regex)
         except re.error as exc:
-            parser.error(f"invalid --guard-regex: {exc}")
-    cfg.extra_guards |= {n.lower() for n in args.guard}
-    cfg.not_guards |= {n.lower() for n in args.not_guard}
-    cfg.public |= {n.lower() for n in args.public}
+            parser.error(f"invalid {where}: {exc}")
+    cfg.extra_guards |= {n.lower() for n in settings.guard + args.guard}
+    cfg.not_guards |= {n.lower() for n in settings.not_guard + args.not_guard}
+    cfg.public |= {n.lower() for n in settings.public + args.public}
     only = _statuses(args.only, parser)
     fail_on = _statuses(args.fail_on, parser)
 
-    result = scan_project(root, cfg, args.exclude, args.include_tests)
+    result = scan_project(root, cfg, settings.exclude + args.exclude,
+                          args.include_tests or settings.include_tests)
     routes = result.routes
     if args.baseline:
         try:
@@ -131,13 +168,15 @@ def collect(args: argparse.Namespace, parser: argparse.ArgumentParser) -> Run:
     if only:
         routes = [r for r in routes if r.status in only]
     failing = [r for r in routes if r.status in fail_on]
-    return Run(result.routes, routes, failing, result.skipped)
+    return Run(result.routes, routes, failing, result.skipped, source)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     run = collect(args, parser)
+    if run.config:
+        print(f"authzmap: using {config_note(run)}", file=sys.stderr)
     if run.skipped:
         print(f"authzmap: warning: {skipped_warning(run.skipped)}", file=sys.stderr)
 

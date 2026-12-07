@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import List, Mapping, Optional
 
-from .cli import Run, build_parser, collect, skipped_warning, uri_prefix
+from .cli import Run, build_parser, collect, config_note, skipped_warning, uri_prefix
 from .model import Route
 from .report import DESCRIPTIONS, clean, markdown, sarif, summary_line, table
 
@@ -45,6 +45,8 @@ def _annotation(route: Route, prefix: str, baseline: bool) -> str:
 
 def step_summary(run: Run, path: str, baseline: str) -> str:
     lines = ["### authzmap", "", f"`{clean(path)}`: {summary_line(run.all_routes)}", ""]
+    if run.config:
+        lines += [f"Scanned with {config_note(run)}.", ""]
     if baseline:
         if run.routes:
             lines.append(f"{len(run.routes)} route(s) are new or less protected than in "
@@ -91,6 +93,8 @@ def main(env: Optional[Mapping[str, str]] = None) -> int:
     run = collect(args, parser)
     prefix = uri_prefix(Path(args.path))
     sys.stdout.write(table(run.routes))
+    if run.config:
+        print(f"authzmap: using {config_note(run)}")
     if run.skipped:
         print(f"::warning title=authzmap::{_data(skipped_warning(run.skipped))}")
     for route in run.failing[:MAX_ANNOTATIONS]:
