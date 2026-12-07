@@ -244,6 +244,120 @@ class DrfTests(unittest.TestCase):
         self.assertEqual(routes["GET,POST /items/"].guards, ["settings:IsAuthenticated"])
 
 
+class FlaskAppBuilderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.routes = table("fab_app")
+
+    def test_view_route_base_defaults_to_the_class_name(self):
+        route = self.routes["GET /reportview/list/"]
+        self.assertEqual((route.status, route.guards), ("guarded", ["has_access"]))
+        self.assertEqual(route.framework, "flask-appbuilder")
+        self.assertEqual(self.routes["GET,POST /reportview/download/<int:pk>"].status, "open")
+
+    def test_explicit_route_base(self):
+        self.assertEqual(self.routes["GET /health"].status, "open")
+        self.assertEqual(self.routes["POST /warm_up/"].guards, ["has_access_api"])
+
+    def test_api_path_uses_version_and_resource_name(self):
+        self.assertEqual(self.routes["GET /api/v2/chart/<pk>"].guards, ["protect()"])
+        self.assertEqual(self.routes["GET /api/v2/chart/<pk>/thumbnail/"].status, "open")
+        self.assertEqual(self.routes["DELETE /api/v1/tagrestapi/"].status, "guarded")
+
+    def test_route_count(self):
+        self.assertEqual(len(self.routes), 7)
+
+
+class FastAPIClassBasedViewTests(unittest.TestCase):
+    def test_class_attribute_dependencies_and_router_subclass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "deps.py").write_text(
+                "def get_current_user(token: str = ''):\n    return token\n\n"
+                "def get_admin_user(token: str = ''):\n    return token\n\n"
+                "def try_get_current_user(token: str = ''):\n"
+                "    return get_current_user(token)\n", encoding="utf-8")
+            (root / "routers.py").write_text(
+                "from fastapi import APIRouter, Depends\n"
+                "from deps import get_admin_user\n\n"
+                "class AdminRouter(APIRouter):\n"
+                "    def __init__(self, prefix: str = '', **kwargs):\n"
+                "        super().__init__(prefix=prefix,\n"
+                "                         dependencies=[Depends(get_admin_user)], **kwargs)\n",
+                encoding="utf-8")
+            (root / "views.py").write_text(
+                "from fastapi import APIRouter, Depends\n"
+                "from deps import get_admin_user, get_current_user, try_get_current_user\n"
+                "from routers import AdminRouter\n\n"
+                "router = APIRouter(prefix='/items')\n"
+                "admin = AdminRouter(prefix='/admin')\n\n"
+                "class BaseUserView:\n"
+                "    user = Depends(get_current_user)\n\n"
+                "class BaseAdminView(BaseUserView):\n"
+                "    user: dict = Depends(get_admin_user)\n\n"
+                "class ItemView(BaseUserView):\n"
+                "    @router.get('/')\n"
+                "    def list_items(self):\n"
+                "        return []\n\n"
+                "class AdminItemView(BaseAdminView):\n"
+                "    @router.delete('/{pk}')\n"
+                "    def delete_item(self, pk: int):\n"
+                "        return None\n\n"
+                "class PlainView:\n"
+                "    @router.get('/public')\n"
+                "    def public(self):\n"
+                "        return []\n\n"
+                "@admin.get('/stats')\n"
+                "def stats():\n"
+                "    return {}\n\n"
+                "@router.get('/maybe')\n"
+                "def maybe(user=Depends(try_get_current_user)):\n"
+                "    return {}\n", encoding="utf-8")
+            routes = {f"{','.join(r.methods)} {r.path}": r for r in scan(root)}
+        self.assertEqual(routes["GET /items/"].guards, ["class:get_current_user"])
+        # the attribute of the subclass replaces the one of its base
+        self.assertEqual(routes["DELETE /items/{pk}"].guards, ["class:get_admin_user"])
+        self.assertEqual(routes["GET /items/public"].status, "open")
+        self.assertEqual(routes["GET /admin/stats"].guards, ["router:get_admin_user"])
+        maybe = routes["GET /items/maybe"]
+        self.assertEqual(maybe.status, "open")
+        self.assertIn("optional auth: try_get_current_user", maybe.notes)
+
+
+class StarImportTests(unittest.TestCase):
+    def test_names_imported_with_a_star_are_followed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "generic").mkdir()
+            (root / "generic" / "__init__.py").write_text(
+                "from .base import *\n", encoding="utf-8")
+            (root / "generic" / "base.py").write_text(
+                "from django.contrib.auth.mixins import LoginRequiredMixin\n"
+                "from django.views import View\n\n"
+                "__all__ = ['ReportsBaseView']\n\n"
+                "class ReportsBaseView(LoginRequiredMixin, View):\n"
+                "    def get(self, request):\n        return None\n\n"
+                "class HiddenView(LoginRequiredMixin, View):\n"
+                "    def get(self, request):\n        return None\n", encoding="utf-8")
+            (root / "views.py").write_text(
+                "import generic\n\n"
+                "class ReportView(generic.ReportsBaseView):\n    pass\n\n"
+                "class OtherView(generic.HiddenView):\n    pass\n", encoding="utf-8")
+            (root / "urls.py").write_text(
+                "from django.conf import settings\n"
+                "from django.urls import path\n"
+                "import views\n\n"
+                "urlpatterns = [\n"
+                "    path(settings.BASE_PATH + 'reports/', views.ReportView.as_view()),\n"
+                "    path('other/', views.OtherView.as_view()),\n"
+                "]\n", encoding="utf-8")
+            routes = {f"{','.join(r.methods)} {r.path}": r for r in scan(root)}
+        self.assertEqual(routes["GET /{settings.BASE_PATH + 'reports/'}"].guards,
+                         ["LoginRequiredMixin"])
+        # HiddenView is not in __all__, so the star import does not bring it in
+        self.assertEqual(routes["ANY /other/"].guards, [])
+
+
 class PyramidTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -288,8 +402,11 @@ class ConfigAndCliTests(unittest.TestCase):
                      "requires_capabilities", "HTTPBearer", "roles_accepted", "verify_token"):
             self.assertEqual(cfg.classify(name), "guard", name)
         for name in ("get_db", "csrf_exempt", "cache_page", "get_author", "enroll",
-                     "controller", "ratelimit", "require_http_methods"):
+                     "controller", "ratelimit", "require_http_methods",
+                     "try_get_current_user", "get_current_user_optional", "jwt_optional"):
             self.assertIsNone(cfg.classify(name), name)
+        for name in ("has_access", "has_access_api"):
+            self.assertEqual(cfg.classify(name), "guard", name)
         self.assertEqual(cfg.classify("permissions.AllowAny"), "public")
 
     def run_cli(self, *args):
