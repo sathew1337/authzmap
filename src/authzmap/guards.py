@@ -14,12 +14,15 @@ DEFAULT_GUARD_RE = (
     r"|(?<![a-z])roles?(?![a-z])|requires?_|required|jwt|token|admin|staff|superuser"
     r"|protect|secur|(?<![a-z])scopes?(?![a-z])|(?<![a-z])acl(?![a-z])|capabilit|privilege"
     r"|verif(y|ied)|current_?user|api_?key|bearer|credentials|passes_?test|session_?user"
+    r"|(?<![a-z])has_access"
     r")"
 )
 DEFAULT_IGNORE_RE = (
     r"(?i)(csrf|rate_?limit|throttle|cache|cors|require_(http_methods|get|post|safe)"
     r"|required_(params|fields|args)|validate_?(json|schema|body)|request_?form)"
 )
+#: authentication that lets anonymous callers through (it returns None for them)
+OPTIONAL_AUTH_RE = r"(?i)((^|[._])(try|maybe)_|optional|or_?none|(^|[._])allow_anonymous_)"
 DEFAULT_PUBLIC = frozenset(
     {
         "allowany", "no_permission_required", "allow_anonymous", "allowanonymous",
@@ -55,6 +58,13 @@ class GuardConfig:
     public: Set[str] = field(default_factory=lambda: set(DEFAULT_PUBLIC))
     extra_guards: Set[str] = field(default_factory=set)
     not_guards: Set[str] = field(default_factory=set)
+    optional_re: "re.Pattern[str]" = field(default_factory=lambda: re.compile(OPTIONAL_AUTH_RE))
+
+    def is_optional(self, name: str) -> bool:
+        """A name such as try_get_current_user: authentication that lets anonymous callers in."""
+        tail = last(name).lower()
+        return bool(name) and tail not in self.extra_guards and tail not in self.public \
+            and bool(self.optional_re.search(last(name)))
 
     def classify(self, name: str) -> Optional[str]:
         """Return "guard", "public" or None for a dotted name."""
@@ -67,7 +77,7 @@ class GuardConfig:
             return None
         if tail in self.extra_guards:
             return "guard"
-        if self.ignore_re.search(name):
+        if self.ignore_re.search(name) or self.is_optional(name):
             return None
         if self.guard_re.search(name):
             return "guard"

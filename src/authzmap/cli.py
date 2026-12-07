@@ -22,7 +22,9 @@ def build_parser() -> argparse.ArgumentParser:
                     "authorization that guards it. Static analysis only: nothing is "
                     "imported or executed.",
     )
-    p.add_argument("path", help="source tree (or a single .py file) to scan")
+    p.add_argument("path", nargs="?", default=".",
+                   help="source tree (or a single .py file) to scan (default: the current "
+                        "directory)")
     p.add_argument("-f", "--format", choices=sorted(FORMATS), default="table")
     p.add_argument("-o", "--output", help="write the report to this file instead of stdout")
     p.add_argument("--only", metavar="STATUS[,STATUS]",

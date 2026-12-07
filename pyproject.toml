@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "authzmap"
-version = "0.3.0"
+version = "0.4.0"
 description = "List every HTTP route in a Python web app together with the authorization that guards it"
 readme = "README.md"
 requires-python = ">=3.9"

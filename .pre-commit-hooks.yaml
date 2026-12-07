@@ -1,0 +1,8 @@
+- id: authzmap
+  name: authzmap
+  description: List HTTP routes with their authorization and fail on unprotected ones
+  entry: authzmap
+  language: python
+  types: [python]
+  pass_filenames: false
+  require_serial: true

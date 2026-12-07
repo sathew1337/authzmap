@@ -169,6 +169,32 @@ class ActionMetadataTests(unittest.TestCase):
         self.assertIn("  color: ", text)
 
 
+class PreCommitHookTests(unittest.TestCase):
+    def test_hook_definition(self):
+        text = (ROOT.parent / ".pre-commit-hooks.yaml").read_text(encoding="utf-8")
+        fields = dict(line.strip().lstrip("- ").split(": ", 1) for line in text.splitlines()
+                      if ": " in line)
+        self.assertEqual(fields["id"], "authzmap")
+        self.assertEqual(fields["language"], "python")
+        # pre-commit passes changed file names by default; the scan needs the whole tree.
+        self.assertEqual(fields["pass_filenames"], "false")
+        pyproject = (ROOT.parent / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn(f'{fields["entry"]} = "authzmap.cli:main"', pyproject)
+
+    def test_path_defaults_to_the_current_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "web.py").write_text(FLASK_APP.format(path="/x"))
+            out = Path(tmp) / "out.json"
+            cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                code = cli_main(["-f", "json", "-o", str(out), "--no-config"])
+            finally:
+                os.chdir(cwd)
+            self.assertEqual(code, 0)
+            self.assertEqual([r["path"] for r in json.loads(out.read_text())["routes"]], ["/x"])
+
+
 class ReportHardeningTests(unittest.TestCase):
     def test_single_file_scan_reports_the_file_name(self):
         with tempfile.TemporaryDirectory() as tmp:

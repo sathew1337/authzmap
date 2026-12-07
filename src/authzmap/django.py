@@ -178,10 +178,7 @@ class DjangoScanner:
         if not (isinstance(element, ast.Call) and last(dotted(element.func)) in URL_FUNCS):
             return []
         raw = element.args[0] if element.args else kw(element, "route", "regex")
-        piece = const_str(raw)
-        if piece is None:
-            piece = "<dynamic>"
-        piece = piece.lstrip("^").rstrip("$")
+        piece = (text_or_placeholder(raw) or "").lstrip("^").rstrip("$")
         view = element.args[1] if len(element.args) > 1 else kw(element, "view")
         if view is None:
             return []
@@ -253,9 +250,7 @@ class DjangoScanner:
                 view = node.args[1] if len(node.args) > 1 else kw(node, "viewset")
                 if view is None:
                     continue
-                piece = const_str(piece_node)
-                if piece is None:
-                    piece = "<dynamic>"
+                piece = text_or_placeholder(piece_node) or ""
                 routes += self._viewset_routes(ref.module, node, f"{prefix}/{piece}", view,
                                                slash)
         return routes

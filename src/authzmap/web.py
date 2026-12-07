@@ -20,12 +20,15 @@ ROUTE_ATTRS = {
 }
 VERBS = ("get", "post", "put", "patch", "delete", "head", "options")
 FRAMEWORKS = [
+    ("flask_appbuilder", "flask-appbuilder"),
     ("fastapi", "fastapi"), ("starlette", "fastapi"), ("ninja", "django-ninja"),
     ("flask", "flask"), ("flask_restful", "flask"), ("flask_restx", "flask"),
     ("flask_smorest", "flask"), ("apiflask", "flask"), ("quart", "quart"),
     ("sanic", "sanic"), ("aiohttp", "aiohttp"), ("bottle", "bottle"),
 ]
 APP_CLASSES = {"Flask", "Quart", "APIFlask", "OpenAPI"}
+#: Flask-AppBuilder base classes whose routes live under /api/<version>/<resource_name>
+FAB_API_BASES = {"BaseApi", "ModelRestApi", "BaseModelApi", "BaseCRUDApi"}
 Key = Tuple[str, str]
 
 
@@ -127,6 +130,7 @@ class WebScanner:
         if isinstance(created, ast.Call):
             own_prefix = text_or_placeholder(kw(created, "prefix", "url_prefix")) or ""
             own_deps = [(mod, d) for d in elts(kw(created, "dependencies"))]
+            own_deps += self._router_class_deps(mod, created)
             auth = kw(created, "auth")
             if auth is not None:
                 own_labels.append(self._auth_kw(auth))
@@ -147,6 +151,57 @@ class WebScanner:
         return Chain(up.prefix + own_prefix, up.deps + own_deps, up.keys + [key],
                      up.labels + own_labels)
 
+    def _router_class_deps(self, mod: Module, created: ast.Call) -> List[Tuple[Module, ast.expr]]:
+        """`dependencies=` that a router subclass passes to super().__init__().
+
+        Covers `class AdminRouter(APIRouter)` whose __init__ adds
+        `dependencies=[Depends(get_admin_user)]` for every router made from it.
+        """
+        ref = self.project.resolve(mod, created.func)
+        if ref is None or ref.kind != "def" or not isinstance(ref.node, ast.ClassDef):
+            return []
+        for c_mod, cls in self.class_chain(ref.module, ref.node):
+            for stmt in cls.body:
+                if not (isinstance(stmt, FuncDef) and stmt.name == "__init__"):
+                    continue
+                for node in ast.walk(stmt):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                            and node.func.attr == "__init__" \
+                            and isinstance(node.func.value, ast.Call) \
+                            and dotted(node.func.value.func) == "super":
+                        return [(c_mod, d) for d in elts(kw(node, "dependencies"))]
+                return []  # an __init__ that adds nothing hides the ones of its bases
+        return []
+
+    def class_deps(self, mod: Module, cls: ast.ClassDef) -> List[Tuple[Module, ast.expr]]:
+        """Class attributes such as `user: User = Depends(get_current_user)`.
+
+        In class-based views (fastapi-utils `@cbv`, fastapi-restful, a project's own
+        `@controller`) such an attribute runs for every route method of the class. An
+        attribute redefined in a subclass replaces the one of its base.
+        """
+        deps: List[Tuple[Module, ast.expr]] = []
+        seen = set()
+        for c_mod, c in self.class_chain(mod, cls):
+            for stmt in c.body:
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                    name, value, annotation = stmt.target.id, stmt.value, stmt.annotation
+                elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
+                        and isinstance(stmt.targets[0], ast.Name):
+                    name, value, annotation = stmt.targets[0].id, stmt.value, None
+                else:
+                    continue
+                if name in seen:
+                    continue
+                seen.add(name)
+                if value is None:
+                    continue
+                for d_mod, target, is_security in self._find_depends(c_mod, value, annotation):
+                    call = ast.Call(func=ast.Name(id="Security" if is_security else "Depends",
+                                                  ctx=ast.Load()), args=[target], keywords=[])
+                    deps.append((d_mod, call))
+        return deps
+
     @staticmethod
     def _auth_kw(value: ast.expr) -> Tuple[str, str]:
         if isinstance(value, ast.Constant) and value.value is None:
@@ -161,6 +216,8 @@ class WebScanner:
         kind = self.cfg.classify(name)
         if kind:
             return kind, short(expr)
+        if self.cfg.is_optional(name):
+            return None
         target = expr.func if isinstance(expr, ast.Call) else expr
         ref = self.project.resolve(mod, target)
         if ref is not None and ref.kind == "def" and isinstance(ref.node, FuncDef):
@@ -242,6 +299,11 @@ class WebScanner:
 
     def _apply_dep(self, route: Route, mod: Module, target: ast.expr,
                    is_security: bool, via: str = "") -> None:
+        if self.cfg.is_optional(dotted(target)):
+            # It authenticates when it can and lets anonymous callers through otherwise,
+            # so neither its name nor what it calls inside makes the route guarded.
+            route.add("note", f"{via}optional auth: {dotted(target)}")
+            return
         if is_security:
             route.add("guard", f"{via}Security({dotted(target)})")
             return
@@ -277,9 +339,9 @@ class WebScanner:
         routes: List[Route] = []
         for mod in self.project.modules:
             label = framework_of(mod)
-            for qual, node, _cls in walk_defs(mod.tree):
+            for qual, node, cls in walk_defs(mod.tree):
                 if isinstance(node, FuncDef):
-                    routes += self._function_routes(mod, label, qual, node)
+                    routes += self._function_routes(mod, label, qual, node, cls)
         for mod, call in self.registrations:
             routes += self._registered(mod, call)
         return routes
@@ -296,11 +358,13 @@ class WebScanner:
             return None
         return dec, attr, path
 
-    def _function_routes(self, mod: Module, label: str, qual: str, node: ast.AST) -> List[Route]:
+    def _function_routes(self, mod: Module, label: str, qual: str, node: ast.AST,
+                         cls: Optional[ast.ClassDef] = None) -> List[Route]:
         decorators = node.decorator_list  # type: ignore[attr-defined]
         found = [r for r in map(self._route_decorator, decorators) if r]
         if not found:
-            return []
+            return self._fab_routes(mod, qual, node, cls) if cls is not None else []
+        from_class = self.class_deps(mod, cls) if cls is not None else []
         route_nodes = {id(r[0]) for r in found}
         others = [d for d in decorators if id(d) not in route_nodes]
         routes = []
@@ -319,9 +383,53 @@ class WebScanner:
                     route.add(kind, text)
             self.apply_deps(route, [(mod, d) for d in elts(kw(dec, "dependencies"))])
             self.apply_deps(route, chain.deps, via="router:")
+            self.apply_deps(route, from_class, via="class:")
             for d_mod, target, is_security in self.param_deps(mod, node):
                 self._apply_dep(route, d_mod, target, is_security)
             self.apply_hooks(route, chain.keys)
+            for item in inline_evidence(node):
+                route.add("inline", item)
+            routes.append(route)
+        return routes
+
+    # -- Flask-AppBuilder ------------------------------------------------------
+
+    def _fab_route_base(self, mod: Module, cls: ast.ClassDef) -> str:
+        """The URL prefix Flask-AppBuilder gives a view or API class."""
+        attrs: Dict[str, ast.expr] = {}
+        base_names: List[str] = []
+        for _c_mod, c in self.class_chain(mod, cls):
+            base_names += [last(dotted(b)) for b in c.bases]
+            for stmt in c.body:
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
+                        and isinstance(stmt.targets[0], ast.Name):
+                    attrs.setdefault(stmt.targets[0].id, stmt.value)
+        if "route_base" in attrs:
+            return text_or_placeholder(attrs["route_base"]) or ""
+        if any(name in FAB_API_BASES or name.endswith("RestApi") for name in base_names):
+            version = text_or_placeholder(attrs.get("version")) or "v1"
+            resource = text_or_placeholder(attrs.get("resource_name")) or cls.name.lower()
+            return f"/api/{version}/{resource}"
+        return "/" + cls.name.lower()
+
+    def _fab_routes(self, mod: Module, qual: str, node: ast.AST,
+                    cls: ast.ClassDef) -> List[Route]:
+        """Methods decorated with Flask-AppBuilder's @expose(...)."""
+        decorators = node.decorator_list  # type: ignore[attr-defined]
+        exposes = [d for d in decorators
+                   if isinstance(d, ast.Call) and last(dotted(d.func)) == "expose"]
+        if not exposes:
+            return []
+        others = [d for d in decorators if all(d is not e for e in exposes)]
+        base = self._fab_route_base(mod, cls)
+        routes = []
+        for dec in exposes:
+            path = text_or_placeholder(dec.args[0] if dec.args else kw(dec, "url")) or "/"
+            methods = [m.upper() for m in map(const_str, elts(kw(dec, "methods"))) if m] \
+                or ["GET"]
+            route = Route("flask-appbuilder", methods, clean_path(base + path), qual, mod.rel,
+                          node.lineno)  # type: ignore[attr-defined]
+            self.apply_decorators(route, mod, others)
             for item in inline_evidence(node):
                 route.add("inline", item)
             routes.append(route)
