@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- Published on PyPI: `pip install authzmap`. Each GitHub release is uploaded by a workflow with trusted publishing, so no token is stored in the repository.
+- License metadata in the SPDX form. The scanner itself is the same as in 0.4.0.
+
 ## 0.4.0
 
 - pre-commit hook (`.pre-commit-hooks.yaml`). The path argument is now optional and defaults to the current directory.

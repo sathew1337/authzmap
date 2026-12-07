@@ -1,21 +1,28 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "authzmap"
-version = "0.4.0"
+version = "0.4.1"
 description = "List every HTTP route in a Python web app together with the authorization that guards it"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "sathew" }]
-keywords = ["security", "authorization", "access-control", "static-analysis", "flask", "fastapi", "django", "pyramid"]
+keywords = ["security", "authorization", "access-control", "static-analysis", "flask", "flask-appbuilder", "fastapi", "django", "django-rest-framework", "pyramid", "pre-commit"]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Framework :: Django",
+    "Framework :: FastAPI",
+    "Framework :: Flask",
+    "Framework :: Pyramid",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
     "Topic :: Security",
     "Topic :: Software Development :: Quality Assurance",
 ]
@@ -24,6 +31,7 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/sathew1337/authzmap"
 Issues = "https://github.com/sathew1337/authzmap/issues"
+Changelog = "https://github.com/sathew1337/authzmap/blob/main/CHANGELOG.md"
 
 [project.scripts]
 authzmap = "authzmap.cli:main"

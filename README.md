@@ -27,7 +27,7 @@ guarded  GET       /rest/user/<login>    UserResource.get      requires_authoriz
 ## Install
 
 ```console
-pip install git+https://github.com/sathew1337/authzmap
+pip install authzmap
 ```
 
 Python 3.9 or newer. Run it with a Python at least as new as the code you scan: a file the interpreter cannot parse is skipped, and the tool prints a warning naming it.
@@ -106,7 +106,7 @@ File paths in the SARIF report are relative to the directory the command is run 
 ```yaml
 repos:
   - repo: https://github.com/sathew1337/authzmap
-    rev: v0.4.0
+    rev: v0.4.1
     hooks:
       - id: authzmap
         args: [--baseline, authz-baseline.json, --fail-on, open]
@@ -128,7 +128,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: sathew1337/authzmap@v0.4.0
+      - uses: sathew1337/authzmap@v0.4.1
         with:
           path: src
           baseline: authz-baseline.json
@@ -157,7 +157,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v7
-  - uses: sathew1337/authzmap@v0.4.0
+  - uses: sathew1337/authzmap@v0.4.1
     with:
       path: src
       sarif-file: authzmap.sarif
