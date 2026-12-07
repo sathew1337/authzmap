@@ -123,13 +123,125 @@ class DjangoTests(unittest.TestCase):
         self.assertEqual(self.routes["GET,PUT /api/me/"].guards, ["settings:IsAuthenticated"])
 
     def test_drf_router(self):
-        self.assertEqual(self.status("ANY /api/products/"), "guarded")
-        self.assertTrue(any("anonymous" in n for n in self.routes["ANY /api/products/"].notes))
+        self.assertEqual(self.status("GET,POST /api/products/"), "guarded")
+        self.assertEqual(self.status("DELETE,GET,PATCH,PUT /api/products/<pk>/"), "guarded")
+        self.assertTrue(any("anonymous" in n
+                            for n in self.routes["GET,POST /api/products/"].notes))
         self.assertEqual(self.status("GET /api/orders/"), "guarded")
+        self.assertEqual(self.status("GET /api/orders/<pk>/"), "guarded")
         self.assertEqual(self.status("GET /api/open/"), "public")
+        self.assertNotIn("GET /api/open/<pk>/", self.routes)
 
     def test_third_party_urlconf_is_unresolved(self):
         self.assertEqual(self.status("ANY /admin/"), "unresolved")
+
+
+class DrfTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.routes = table("drf_app")
+
+    def status(self, key):
+        return self.routes[key].status
+
+    def test_model_viewset_has_list_and_detail_routes(self):
+        self.assertEqual(self.routes["GET,POST /api/users/"].guards, ["IsAuthenticated"])
+        self.assertEqual(self.status("DELETE,GET,PATCH,PUT /api/users/<pk>/"), "guarded")
+
+    def test_action_with_its_own_permissions_is_not_hidden_by_the_class(self):
+        route = self.routes["POST /api/users/reset_password/"]
+        self.assertEqual(route.status, "public")
+        self.assertEqual(route.public, ["@action:AllowAny"])
+        self.assertEqual(route.guards, [])
+        self.assertEqual(route.handler, "UserViewSet.reset_password")
+        self.assertEqual((route.file, route.line), ("api/views.py", 19))
+
+    def test_action_permissions_replace_those_of_the_class(self):
+        route = self.routes["POST /api/users/<pk>/make-admin/"]
+        self.assertEqual(route.guards, ["@action:IsAdminUser"])
+
+    def test_action_without_permissions_inherits_them(self):
+        route = self.routes["DELETE,GET /api/users/<pk>/avatar/"]
+        self.assertEqual(route.guards, ["IsAuthenticated"])
+        self.assertEqual(route.handler, "UserViewSet.avatar")
+
+    def test_mixins_decide_which_standard_routes_exist(self):
+        self.assertEqual(self.status("GET,POST /api/tags/"), "open")
+        self.assertEqual(self.routes["DELETE /api/tags/<slug>/"].inline,
+                         ["PermissionDenied", ".is_staff"])
+        self.assertFalse(any(key.endswith("/api/tags/<pk>/") for key in self.routes))
+
+    def test_actions_and_permissions_inherited_from_a_base_in_the_tree(self):
+        self.assertEqual(self.status("GET /api/audit/"), "guarded")
+        self.assertEqual(self.status("GET /api/audit/<pk>/"), "guarded")
+        route = self.routes["GET,POST /api/audit/export/"]
+        self.assertEqual(route.guards, ["IsAdminUser"])
+        self.assertEqual(route.handler, "AuditViewSet.export")
+
+    def test_viewset_with_a_base_outside_the_tree_keeps_one_route(self):
+        route = self.routes["ANY /api/tenants/"]
+        self.assertEqual(route.status, "open")
+        self.assertTrue(any("outside the scanned tree" in note for note in route.notes))
+
+    def test_router_without_trailing_slash_and_old_style_action(self):
+        self.assertEqual(self.status("GET /v2/notes"), "guarded")
+        route = self.routes["POST /v2/notes/<pk>/share"]
+        self.assertEqual(route.status, "public")
+        self.assertEqual(route.public, ["@action:permission_classes=[]"])
+
+    def test_as_view_with_an_action_mapping(self):
+        self.assertEqual(self.status("GET /me/"), "open")
+        self.assertEqual(self.routes["PUT /me/"].guards, ["login_required"])
+
+    def test_guard_on_one_method_does_not_cover_the_others(self):
+        self.assertEqual(self.routes["GET /mixed/"].guards, ["login_required"])
+        self.assertEqual(self.status("POST /mixed/"), "open")
+        self.assertEqual(self.routes["POST /mixed/"].guards, [])
+
+    def test_generic_views_list_the_methods_they_inherit(self):
+        self.assertEqual(self.status("GET /articles/"), "open")
+        self.assertEqual(self.status("POST /articles/"), "inline")
+        self.assertEqual(self.status("DELETE,GET,PATCH,PUT /articles/<int:pk>/"), "guarded")
+
+    def test_router_urls_unpacked_in_an_include_list(self):
+        self.assertEqual(self.status("ANY /api/health/"), "open")
+        self.assertFalse(any(route.status == "unresolved" for route in self.routes.values()))
+
+    def test_method_decorator_on_the_class_names_one_method(self):
+        self.assertEqual(self.status("GET /feedback/"), "open")
+        self.assertEqual(self.routes["POST /feedback/"].guards, ["login_required"])
+        self.assertEqual(self.routes["GET,POST /dashboard/"].guards, ["login_required"])
+
+    def test_route_count(self):
+        self.assertEqual(len(self.routes), 24)
+
+    def test_default_permission_classes_still_apply_to_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "settings.py").write_text(
+                'REST_FRAMEWORK = {"DEFAULT_PERMISSION_CLASSES": '
+                '["rest_framework.permissions.IsAuthenticated"]}\n', encoding="utf-8")
+            (root / "views.py").write_text(
+                "from rest_framework import viewsets\n"
+                "from rest_framework.decorators import action\n"
+                "from rest_framework.permissions import AllowAny\n\n"
+                "class ItemViewSet(viewsets.ModelViewSet):\n"
+                "    @action(detail=False)\n"
+                "    def recent(self, request):\n"
+                "        return None\n\n"
+                "    @action(detail=False, permission_classes=[AllowAny])\n"
+                "    def count(self, request):\n"
+                "        return None\n", encoding="utf-8")
+            (root / "urls.py").write_text(
+                "from rest_framework.routers import DefaultRouter\n"
+                "from views import ItemViewSet\n\n"
+                "router = DefaultRouter()\n"
+                'router.register("items", ItemViewSet)\n'
+                "urlpatterns = router.urls\n", encoding="utf-8")
+            routes = {f"{','.join(r.methods)} {r.path}": r for r in scan(root)}
+        self.assertEqual(routes["GET /items/recent/"].guards, ["settings:IsAuthenticated"])
+        self.assertEqual(routes["GET /items/count/"].status, "public")
+        self.assertEqual(routes["GET,POST /items/"].guards, ["settings:IsAuthenticated"])
 
 
 class PyramidTests(unittest.TestCase):
