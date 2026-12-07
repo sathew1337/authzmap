@@ -1,7 +1,7 @@
 """authzmap: list every HTTP route in a Python web app with the authorization guarding it."""
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 from dataclasses import dataclass, field
 from pathlib import Path
