@@ -50,10 +50,32 @@ Python 3.9 or newer. Run it with a Python at least as new as the code you scan: 
 - **Definitions.** A decorator or dependency with a neutral name is followed to its definition. If its body raises 401/403 or calls a permission check, it counts. In the example above `owner_gate` is recognized this way.
 - **FastAPI dependencies.** `Depends` and `Security` in parameters, in `Annotated[...]` aliases, in `dependencies=[...]` on the route, on `APIRouter(...)` and on `include_router(...)`. Dependencies of dependencies are followed, so `Depends(get_item)` counts when `get_item` itself depends on `get_current_user`.
 - **Django.** Decorators on views, wrappers in the URLconf (`login_required(view)`), mixins and `permission_required` on class-based views, `method_decorator`, DRF `permission_classes` on views and viewsets, `DEFAULT_PERMISSION_CLASSES` in settings, `LoginRequiredMiddleware`.
+- **DRF viewsets.** A viewset registered on a router is expanded into its list route, its detail route and one route for every `@action`. An action that sets its own `permission_classes` is reported with those, because in DRF they replace the permissions of the class. `@action(detail=False, permission_classes=[AllowAny])` on a viewset that requires login is reported as `public`.
+- **One method at a time.** In a class-based view a guard on one method covers that method only. If `get` is decorated with `login_required` and `post` is not, the report has a `guarded` GET and an `open` POST for the same path.
 - **Pyramid.** `permission=` in `view_config`, `view_defaults` and `add_view`, plus `set_default_permission`.
 - **Prefixes.** Blueprint `url_prefix`, `register_blueprint(..., url_prefix=)`, `APIRouter(prefix=)`, nested `include_router`, Django `include()` and DRF routers are joined into the full path. A prefix that is not a string literal is shown as a placeholder such as `/{settings.API_V1_STR}/users`.
 
 `before_request` hooks are reported as `inline`, never as `guarded`. A hook that rejects some requests (a disabled account, a bad token) often lets anonymous requests through, and the two cases look the same to a static reader.
+
+## Settings in pyproject.toml
+
+Names that are specific to a project can be kept in `pyproject.toml`, so they are not repeated on every command line and in every workflow:
+
+```toml
+[tool.authzmap]
+guard = ["tenant_gate", "require_plan"]   # names to treat as guards
+not-guard = ["authored_by"]               # names that only sound like guards
+public = ["open_endpoint"]                # explicit public markers
+exclude = ["scripts", "vendored"]         # directory names to skip
+include-tests = false
+# guard-regex = "..."                     # replaces the built-in name pattern
+```
+
+`authzmap` uses the nearest `pyproject.toml` that has this table, looking from the scanned path upwards and stopping at the repository root. The lists are added to the options given on the command line, and `--guard-regex` on the command line wins over the one in the file. When settings are used, the tool prints which file they came from. `--config FILE` names a file explicitly and `--no-config` ignores all of them.
+
+An unknown key or a value of the wrong type stops the run. Reading the table needs Python 3.11 or newer, or the `tomli` package on older versions. On an older Python without `tomli` a file that has the table is an error and is not skipped silently.
+
+The table changes what counts as a guard, so a change to it deserves the same review as a change to the baseline. A pull request that adds a name to `guard` can turn its own `open` route into a `guarded` one.
 
 ## Use in CI
 
@@ -65,6 +87,8 @@ authzmap src --baseline authz-baseline.json --fail-on open
 ```
 
 With `--baseline` the report contains only routes that are new or less protected than before, and `--fail-on open` turns that into a failing check. Intentionally open routes stay in the baseline, so they are reviewed once and not on every run.
+
+The baseline matches routes by method, path and handler. Version 0.3.0 reports DRF viewsets and generic views with their real methods and paths (`GET,POST /api/users/` and `DELETE,GET,PATCH,PUT /api/users/<pk>/` where 0.2 had `ANY /api/users/`), so a baseline saved with 0.2 has to be saved again after the upgrade.
 
 For GitHub code scanning:
 
@@ -88,14 +112,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: sathew1337/authzmap@v0.2.1
+      - uses: sathew1337/authzmap@v0.3.0
         with:
           path: src
           baseline: authz-baseline.json
           fail-on: open
 ```
 
-With a baseline the step fails only when the pull request adds a route with no recognized guard, or weakens an existing one. Each such route gets an annotation on the line where it is defined, and the job summary shows the table. Without `fail-on` the step only reports.
+With a baseline the step fails only when the pull request adds a route with no recognized guard, or weakens an existing one. Each such route gets an annotation on the line where it is defined, and the job summary shows the table. Without `fail-on` the step only reports. Settings from `pyproject.toml` apply here as well, and the job summary names the file they came from.
 
 | Input | Default | Meaning |
 |---|---|---|
@@ -117,7 +141,7 @@ permissions:
   security-events: write
 steps:
   - uses: actions/checkout@v7
-  - uses: sathew1337/authzmap@v0.2.1
+  - uses: sathew1337/authzmap@v0.3.0
     with:
       path: src
       sarif-file: authzmap.sarif
@@ -146,12 +170,15 @@ This is name matching and syntax reading. It is wrong in predictable ways:
 - Routes registered dynamically (in a loop, from configuration, through a custom registry class) are not seen. A project that wraps its framework in its own routing layer will show few or no routes.
 - Guards applied by middleware, by a reverse proxy, or by a base class from a third-party package are not seen.
 - A guard with a name the pattern does not know and a body the tool cannot follow is missed, and the route shows as `open`. A helper whose name merely sounds like authorization is a false `guarded`. Use `--guard` and `--not-guard` to correct both.
+- A DRF viewset whose actions come from a base class outside the scanned tree is shown as a single route with a note. Routers from other packages (nested routers, for example) are not expanded.
 - Object-level checks (may this user read this particular record) are out of scope. The tool answers "is there a gate on this route", which is where a review starts, not where it ends.
 
 ## Checked against real code
 
 - [mwdb-core](https://github.com/CERT-Polska/mwdb-core) at `bb8169e`: all 115 routes found (113 resource methods and 2 static routes, counted separately with grep). 100 are `guarded`. The 15 `inline` ones are the endpoints that work without a session by design: login, registration, password recovery, token-based downloads, ping, server info and the OpenID Connect endpoints.
 - [full-stack-fastapi-template](https://github.com/fastapi/full-stack-fastapi-template) at `a79cf1c`: 23 routes, 17 `guarded` through dependencies (most of them `Annotated` aliases), 5 `open` (login, signup, password recovery, health check and the local-only private router), 1 `inline`. This project uses Python 3.14 syntax, so it needs Python 3.14 to scan.
+- [paperless-ngx](https://github.com/paperless-ngx/paperless-ngx) at `1d0211b`: 129 routes, 86 of them `guarded`. All 29 `@action` methods are listed (counted separately with `ast`), and the 6 that set their own `permission_classes` are reported with them.
+- [wger](https://github.com/wger-project/wger) at `1aab357`: 279 routes, 221 of them `guarded`. All 15 `@action` methods are listed, two of them twice because two viewsets inherit them.
 
 ## Development
 
