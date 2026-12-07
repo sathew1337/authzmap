@@ -101,6 +101,10 @@ class Module:
     defs: Dict[str, ast.AST] = field(default_factory=dict)
     assigns: Dict[str, ast.expr] = field(default_factory=dict)
     roots: Set[str] = field(default_factory=set)
+    #: modules named in `from x import *`, in import order
+    stars: List[str] = field(default_factory=list)
+    #: names listed in a literal __all__, None when there is none
+    exports: Optional[Set[str]] = None
 
     def absolute(self, module: Optional[str], level: int) -> str:
         if level == 0:
@@ -182,6 +186,8 @@ class Project:
                     mod.roots.add(node.module.split(".")[0])
                 for alias in node.names:
                     if alias.name == "*":
+                        if base and base not in mod.stars:
+                            mod.stars.append(base)
                         continue
                     target = f"{base}.{alias.name}" if base else alias.name
                     mod.imports[alias.asname or alias.name] = target
@@ -201,6 +207,10 @@ class Project:
             elif isinstance(node, ast.AnnAssign):
                 if isinstance(node.target, ast.Name) and node.value is not None:
                     mod.assigns[node.target.id] = node.value
+        exported = mod.assigns.get("__all__")
+        if isinstance(exported, (ast.List, ast.Tuple)):
+            mod.exports = {e.value for e in exported.elts
+                           if isinstance(e, ast.Constant) and isinstance(e.value, str)}
         self.modules.append(mod)
         self.by_dotted[mod.dotted] = mod
         self.by_rel[mod.rel] = mod
@@ -244,6 +254,17 @@ class Project:
         sub = self.by_dotted.get(f"{module.dotted}.{name}" if module.dotted else name)
         if sub is not None and sub is not module:
             return Ref(sub, "", sub.tree, "module")
+        for star in module.stars:  # from .views import *
+            source = self._exact_or_suffix(star)
+            if source is None or source is module:
+                continue
+            # `import *` takes the names in __all__, or else every name without a leading _
+            if (name not in source.exports) if source.exports is not None \
+                    else name.startswith("_"):
+                continue
+            ref = self.resolve_name(source, name, depth + 1)
+            if ref is not None:
+                return ref
         return None
 
     def origin(self, module: Module, expr: Optional[ast.AST]) -> str:
